@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signed(){return request.auth!=null;}
+  function u(){return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;}
+  function active(){return signed() && u().active==true;}
+  function owner(){return active() && u().role=="owner";}
+  function employee(){return active() && u().role=="employee";}
+  match /users/{id}{allow read:if signed()&&(request.auth.uid==id||owner());allow write:if owner();}
+  match /sales/{id}{allow read:if owner()||employee();allow create:if owner()||(employee()&&request.resource.data.employeeUid==request.auth.uid);allow update,delete:if owner();}
+  match /purchases/{id}{allow read:if owner()||employee();allow create:if owner()||(employee()&&request.resource.data.employeeUid==request.auth.uid);allow update,delete:if owner();}
+  match /transactions/{id}{allow read:if owner()||employee();allow create:if owner()||(employee()&&request.resource.data.employeeUid==request.auth.uid&&request.resource.data.status in ["pending","unpaid"]);allow update,delete:if owner();}
+  match /customers/{id}{allow read:if owner()||employee();allow create:if owner()||employee();allow update,delete:if owner();}
+  match /products/{id}{allow read:if owner()||employee();allow write:if owner();}
+  match /suppliers/{id}{allow read:if owner()||employee();allow write:if owner();}
+  match /employees/{id}{allow read:if owner()||employee();allow write:if owner();}
+  match /expenses/{id}{allow read,write:if owner();}
+  match /salaryPayments/{id}{allow read,write:if owner();}
+  match /settings/{id}{allow read:if owner()||employee();allow write:if owner();}
+  match /{document=**}{allow read,write:if false;}
+ }
+}
