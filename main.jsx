@@ -26,4 +26,4 @@ function App(){
  {page==="pending"&&owner&&<><h2>Pending অনুমোদন</h2>{pending.length===0?"কোনো Pending নেই":<table><thead><tr><th>ক্রেতা</th><th>টাকা</th><th>দিয়েছেন</th><th>অনুমোদন</th></tr></thead><tbody>{pending.map(x=><tr><td>{x.customer}</td><td>{taka(x.amount)}</td><td>{x.employeeName}</td><td><button onClick={()=>updateDoc(doc(db,"transactions",x.id),{status:"paid",approvedBy:user.uid,approvedAt:serverTimestamp()}).then(()=>Sm("Paid অনুমোদিত"))}>Paid করুন</button></td></tr>)}</tbody></table>}</>}
  {page==="report"&&<><h2>কর্মচারী বিক্রির রিপোর্ট</h2><table><thead><tr><th>কর্মচারী</th><th>বিক্রির সংখ্যা</th><th>মোট টাকা</th></tr></thead><tbody>{Object.values(sales.reduce((a,x)=>{let k=x.employeeName||"অজানা";a[k]??={name:k,count:0,total:0};a[k].count++;a[k].total+=+x.amount||0;return a},{})).map(x=><tr><td>{x.name}</td><td>{x.count}</td><td>{taka(x.total)}</td></tr>)}</tbody></table></>}
  </main></>}
-createRoot(document.getElementById("root")).render(<App/>);
+createRoot(document.getElementById("root")).render(<App/>)
