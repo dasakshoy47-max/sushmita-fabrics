@@ -7,6 +7,7 @@ import {
   onAuthStateChanged,
   signOut
 } from "firebase/auth";
+
 import {
   addDoc,
   collection,
@@ -18,13 +19,15 @@ import {
   updateDoc,
   where
 } from "firebase/firestore";
+
 import { auth, db } from "./firebase";
 import "./style.css";
 
 const taka = n =>
   "৳" + Number(n || 0).toLocaleString("en-BD");
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () =>
+  new Date().toISOString().slice(0, 10);
 
 function App() {
   const [user, Suser] = useState(null);
@@ -55,7 +58,10 @@ function App() {
           Sm("অ্যাকাউন্ট পাওয়া গেছে");
         } else {
           Sp(null);
-          Sm("এই UID-এর Firestore ডকুমেন্ট পাওয়া যায়নি: " + u.uid);
+          Sm(
+            "এই UID-এর Firestore ডকুমেন্ট পাওয়া যায়নি: " +
+            u.uid
+          );
         }
       } catch (error) {
         Sp(null);
@@ -109,34 +115,69 @@ function App() {
   const owner = profile?.role === "owner";
   const active = profile?.active === true;
 
-  // OTP পাঠানো
+  // OTP পাঠানো ও reCAPTCHA নিয়ন্ত্রণ
   async function send(e) {
     e.preventDefault();
 
     try {
+      Sm("reCAPTCHA প্রস্তুত হচ্ছে...");
+
+      // ফোন নম্বর যাচাই
+      const cleanPhone = phone.trim().replace(/\s/g, "");
+
+      if (!/^\+8801[3-9]\d{8}$/.test(cleanPhone)) {
+        Sm("সঠিক বাংলাদেশি মোবাইল নম্বর দিন। উদাহরণ: +8801812345678");
+        return;
+      }
+
+      // reCAPTCHA একবারই তৈরি হবে
       if (!window.rv) {
         window.rv = new RecaptchaVerifier(
           auth,
           "captcha",
-          { size: "invisible" }
+          {
+            size: "normal",
+            callback: () => {
+              Sm("নম্বর যাচাই হয়েছে। OTP পাঠানো হচ্ছে...");
+            },
+            "expired-callback": () => {
+              Sm("reCAPTCHA মেয়াদ শেষ। আবার যাচাই করুন।");
+            }
+          }
         );
+
+        window.rvWidgetId = await window.rv.render();
       }
 
-      await window.rv.render();
-
+      // OTP পাঠানো
       const result = await signInWithPhoneNumber(
         auth,
-        phone,
+        cleanPhone,
         window.rv
       );
 
       Sc(result);
-      Sm("OTP পাঠানো হয়েছে");
-    } catch (x) {
-      Sm("OTP Error: " + x.code + " | " + x.message);
+      Sm("OTP পাঠানো হয়েছে। SMS দেখুন।");
 
-      window.rv?.clear();
-      window.rv = null;
+    } catch (x) {
+      Sm(
+        "OTP Error: " +
+        (x.code || "unknown") +
+        " | " +
+        x.message
+      );
+
+      // ব্যর্থ হলে বিদ্যমান reCAPTCHA reset
+      if (
+        window.rvWidgetId !== undefined &&
+        window.grecaptcha
+      ) {
+        try {
+          window.grecaptcha.reset(window.rvWidgetId);
+        } catch (error) {
+          console.log("reCAPTCHA reset error:", error);
+        }
+      }
     }
   }
 
@@ -145,10 +186,22 @@ function App() {
     e.preventDefault();
 
     try {
-      await confirm.confirm(otp);
+      if (!confirm) {
+        Sm("আগে OTP পাঠান।");
+        return;
+      }
+
+      await confirm.confirm(otp.trim());
+
       Sm("লগইন সফল হয়েছে");
+
     } catch (x) {
-      Sm("OTP ভুল হয়েছে: " + x.code + " | " + x.message);
+      Sm(
+        "OTP ভুল হয়েছে: " +
+        (x.code || "unknown") +
+        " | " +
+        x.message
+      );
     }
   }
 
@@ -188,6 +241,7 @@ function App() {
 
       e.currentTarget.reset();
       Sm("বিক্রি সংরক্ষিত হয়েছে");
+
     } catch (error) {
       Sm("বিক্রি Error: " + error.message);
     }
@@ -212,6 +266,7 @@ function App() {
 
       e.currentTarget.reset();
       Sm("ক্রয় সংরক্ষিত হয়েছে");
+
     } catch (error) {
       Sm("ক্রয় Error: " + error.message);
     }
@@ -237,6 +292,7 @@ function App() {
 
       e.currentTarget.reset();
       Sm("Pending জমার অনুরোধ তৈরি হয়েছে");
+
     } catch (error) {
       Sm("জমার Error: " + error.message);
     }
@@ -253,24 +309,49 @@ function App() {
           {!confirm ? (
             <form onSubmit={send}>
               <label>মোবাইল নম্বর</label>
+
               <input
+                type="tel"
                 value={phone}
                 onChange={e => Sphone(e.target.value)}
                 placeholder="+8801XXXXXXXXX"
                 required
               />
+
               <div id="captcha"></div>
-              <button>OTP পাঠান</button>
+
+              <button type="submit">
+                OTP পাঠান
+              </button>
             </form>
           ) : (
             <form onSubmit={verify}>
               <label>OTP</label>
+
               <input
+                type="text"
+                inputMode="numeric"
                 value={otp}
                 onChange={e => Sotp(e.target.value)}
+                placeholder="৬ সংখ্যার OTP দিন"
                 required
               />
-              <button>লগইন</button>
+
+              <button type="submit">
+                লগইন
+              </button>
+
+              <button
+                type="button"
+                className="light"
+                onClick={() => {
+                  Sc(null);
+                  Sotp("");
+                  Sm("আবার মোবাইল নম্বর দিন");
+                }}
+              >
+                অন্য নম্বর ব্যবহার করুন
+              </button>
             </form>
           )}
 
@@ -286,11 +367,14 @@ function App() {
       <div className="center">
         <section className="panel">
           <h2>অ্যাকাউন্ট অনুমোদন প্রয়োজন</h2>
+
           <p>
             Firestore users/{user.uid} ডকুমেন্টে
             role ও active=true সেট করতে হবে।
           </p>
+
           {msg && <p>{msg}</p>}
+
           <button onClick={() => signOut(auth)}>
             লগআউট
           </button>
@@ -300,12 +384,17 @@ function App() {
   }
 
   // অ্যাকাউন্ট নিষ্ক্রিয় হলে
-  if (!active || !["owner", "employee"].includes(profile.role)) {
+  if (
+    !active ||
+    !["owner", "employee"].includes(profile.role)
+  ) {
     return (
       <div className="center">
         <section className="panel">
           <h2>অ্যাক্সেস বন্ধ</h2>
+
           {msg && <p>{msg}</p>}
+
           <button onClick={() => signOut(auth)}>
             লগআউট
           </button>
@@ -327,9 +416,11 @@ function App() {
     <>
       <header>
         <b>সুষ্মিতা ফেব্রিক্স</b>
+
         <span>
           {profile.name || user.phoneNumber} ·
           {owner ? "মালিক" : "কর্মচারী"}
+
           <button
             className="light"
             onClick={() => signOut(auth)}
@@ -363,6 +454,7 @@ function App() {
         {page === "home" && (
           <>
             <h2>ড্যাশবোর্ড</h2>
+
             <div className="cards">
               <article>
                 মোট বিক্রির এন্ট্রি
@@ -392,6 +484,7 @@ function App() {
         {page === "sale" && (
           <>
             <h2>বিক্রি এন্ট্রি</h2>
+
             <form onSubmit={sale}>
               <label>তারিখ</label>
               <input
@@ -426,6 +519,7 @@ function App() {
         {page === "purchase" && (
           <>
             <h2>ক্রয় এন্ট্রি</h2>
+
             <form onSubmit={purchase}>
               <label>তারিখ</label>
               <input
@@ -457,6 +551,7 @@ function App() {
         {page === "collect" && (
           <>
             <h2>বাকি টাকা জমার অনুরোধ</h2>
+
             <form onSubmit={collect}>
               <label>তারিখ</label>
               <input
@@ -477,7 +572,9 @@ function App() {
                 required
               />
 
-              <button>Pending হিসেবে জমা দিন</button>
+              <button>
+                Pending হিসেবে জমা দিন
+              </button>
             </form>
 
             <p>
@@ -514,15 +611,25 @@ function App() {
                         <button
                           onClick={() =>
                             updateDoc(
-                              doc(db, "transactions", x.id),
+                              doc(
+                                db,
+                                "transactions",
+                                x.id
+                              ),
                               {
                                 status: "paid",
                                 approvedBy: user.uid,
                                 approvedAt: serverTimestamp()
                               }
-                            ).then(() => Sm("Paid অনুমোদিত"))
+                            )
+                              .then(() =>
+                                Sm("Paid অনুমোদিত")
+                              )
                               .catch(error =>
-                                Sm("অনুমোদন Error: " + error.message)
+                                Sm(
+                                  "অনুমোদন Error: " +
+                                  error.message
+                                )
                               )
                           }
                         >
@@ -553,7 +660,8 @@ function App() {
               <tbody>
                 {Object.values(
                   sales.reduce((a, x) => {
-                    const k = x.employeeName || "অজানা";
+                    const k =
+                      x.employeeName || "অজানা";
 
                     a[k] ??= {
                       name: k,
@@ -582,4 +690,6 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(
+  document.getElementById("root")
+).render(<App />);
