@@ -1,12 +1,19 @@
 
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+
 import {
-  RecaptchaVerifier,
-  signInWithPhoneNumber,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  signOut,
   onAuthStateChanged,
-  signOut
+  getAuth
 } from "firebase/auth";
+
+import {
+  initializeApp,
+  getApps
+} from "firebase/app";
 
 import {
   addDoc,
@@ -15,440 +22,541 @@ import {
   getDoc,
   onSnapshot,
   query,
+  where,
   serverTimestamp,
   updateDoc,
-  where
+  setDoc
 } from "firebase/firestore";
 
-import { auth, db } from "./firebase";
-import "./style.css";
+import { auth, db, firebaseConfig } from "./firebase";
 
-const taka = n =>
-  "৳" + Number(n || 0).toLocaleString("en-BD");
+const phoneToEmail = value => {
+  let p = String(value || "").replace(/\D/g, "");
 
-const today = () =>
-  new Date().toISOString().slice(0, 10);
+  if (p.startsWith("00880")) p = p.slice(2);
+  if (p.startsWith("880")) return p + "@sushmita.local";
+  if (p.startsWith("0")) return "88" + p + "@sushmita.local";
+
+  return p + "@sushmita.local";
+};
+
+const today = () => {
+  const d = new Date();
+  const offset = d.getTimezoneOffset();
+  return new Date(d.getTime() - offset * 60000)
+    .toISOString().slice(0, 10);
+};
+
+const money = value =>
+  "৳ " + Number(value || 0).toLocaleString("en-BD");
 
 function App() {
-  const [user, Suser] = useState(null);
-  const [profile, Sp] = useState(null);
-  const [phone, Sphone] = useState("+880");
-  const [otp, Sotp] = useState("");
-  const [confirm, Sc] = useState(null);
-  const [msg, Sm] = useState("");
-  const [page, Spage] = useState("home");
-  const [sales, Ssales] = useState([]);
-  const [pending, Spending] = useState([]);
+  const [user, setUser] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
 
-  // লগইন ও Firestore Profile পরীক্ষা
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async u => {
-      Suser(u);
+  const [phone, setPhone] = useState("");
+  const [pin, setPin] = useState("");
 
-      if (!u) {
-        Sp(null);
-        return;
-      }
+  const [page, setPage] = useState("home");
+  const [message, setMessage] = useState("");
 
-      try {
-        const s = await getDoc(doc(db, "users", u.uid));
-
-        if (s.exists()) {
-          Sp(s.data());
-          Sm("অ্যাকাউন্ট পাওয়া গেছে");
-        } else {
-          Sp(null);
-          Sm(
-            "এই UID-এর Firestore ডকুমেন্ট পাওয়া যায়নি: " +
-            u.uid
-          );
-        }
-      } catch (error) {
-        Sp(null);
-        Sm(
-          "Firestore Error: " +
-          error.code +
-          " | " +
-          error.message
-        );
-      }
-    });
-
-    return () => unsub();
-  }, []);
-
-  // বিক্রি ও Pending তথ্য
-  useEffect(() => {
-    if (!user || !profile) return;
-
-    const a = onSnapshot(
-      collection(db, "sales"),
-      s => Ssales(
-        s.docs.map(d => ({
-          id: d.id,
-          ...d.data()
-        }))
-      ),
-      error => Sm("Sales Error: " + error.message)
-    );
-
-    const b = onSnapshot(
-      query(
-        collection(db, "transactions"),
-        where("status", "==", "pending")
-      ),
-      s => Spending(
-        s.docs.map(d => ({
-          id: d.id,
-          ...d.data()
-        }))
-      ),
-      error => Sm("Pending Error: " + error.message)
-    );
-
-    return () => {
-      a();
-      b();
-    };
-  }, [user, profile]);
+  const [sales, setSales] = useState([]);
+  const [purchases, setPurchases] = useState([]);
+  const [transactions, setTransactions] = useState([]);
+  const [pending, setPending] = useState([]);
+  const [employees, setEmployees] = useState([]);
 
   const owner = profile?.role === "owner";
   const active = profile?.active === true;
 
-  // OTP পাঠানো ও reCAPTCHA নিয়ন্ত্রণ
-  async function send(e) {
-    e.preventDefault();
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async currentUser => {
+      setUser(currentUser);
+      setProfile(null);
 
-    try {
-      Sm("reCAPTCHA প্রস্তুত হচ্ছে...");
-
-      // ফোন নম্বর যাচাই
-      const cleanPhone = phone.trim().replace(/\s/g, "");
-
-      if (!/^\+8801[3-9]\d{8}$/.test(cleanPhone)) {
-        Sm("সঠিক বাংলাদেশি মোবাইল নম্বর দিন। উদাহরণ: +8801812345678");
+      if (!currentUser) {
+        setLoading(false);
         return;
       }
 
-      // reCAPTCHA একবারই তৈরি হবে
-      if (!window.rv) {
-        window.rv = new RecaptchaVerifier(
-          auth,
-          "captcha",
-          {
-            size: "normal",
-            callback: () => {
-              Sm("নম্বর যাচাই হয়েছে। OTP পাঠানো হচ্ছে...");
-            },
-            "expired-callback": () => {
-              Sm("reCAPTCHA মেয়াদ শেষ। আবার যাচাই করুন।");
-            }
-          }
+      try {
+        const snap = await getDoc(
+          doc(db, "users", currentUser.uid)
         );
 
-        window.rvWidgetId = await window.rv.render();
-      }
-
-      // OTP পাঠানো
-      const result = await signInWithPhoneNumber(
-        auth,
-        cleanPhone,
-        window.rv
-      );
-
-      Sc(result);
-      Sm("OTP পাঠানো হয়েছে। SMS দেখুন।");
-
-    } catch (x) {
-      Sm(
-        "OTP Error: " +
-        (x.code || "unknown") +
-        " | " +
-        x.message
-      );
-
-      // ব্যর্থ হলে বিদ্যমান reCAPTCHA reset
-      if (
-        window.rvWidgetId !== undefined &&
-        window.grecaptcha
-      ) {
-        try {
-          window.grecaptcha.reset(window.rvWidgetId);
-        } catch (error) {
-          console.log("reCAPTCHA reset error:", error);
+        if (snap.exists()) {
+          setProfile(snap.data());
+        } else {
+          setMessage("এই অ্যাকাউন্টের অনুমতি পাওয়া যায়নি।");
         }
-      }
-    }
-  }
-
-  // OTP যাচাই
-  async function verify(e) {
-    e.preventDefault();
-
-    try {
-      if (!confirm) {
-        Sm("আগে OTP পাঠান।");
-        return;
+      } catch (error) {
+        setMessage("প্রোফাইল লোড হয়নি: " + error.message);
       }
 
-      await confirm.confirm(otp.trim());
+      setLoading(false);
+    });
 
-      Sm("লগইন সফল হয়েছে");
+    return unsubscribe;
+  }, []);
 
-    } catch (x) {
-      Sm(
-        "OTP ভুল হয়েছে: " +
-        (x.code || "unknown") +
-        " | " +
-        x.message
+  useEffect(() => {
+    if (!user || !profile || !active) return;
+
+    const salesRef = owner
+      ? collection(db, "sales")
+      : query(
+          collection(db, "sales"),
+          where("employeeUid", "==", user.uid)
+        );
+
+    const transactionRef = owner
+      ? collection(db, "transactions")
+      : query(
+          collection(db, "transactions"),
+          where("employeeUid", "==", user.uid)
+        );
+
+    const stopSales = onSnapshot(
+      salesRef,
+      snap => {
+        setSales(snap.docs.map(d => ({
+          id: d.id,
+          ...d.data()
+        })));
+      },
+      error => setMessage("বিক্রির তথ্য: " + error.message)
+    );
+
+    const stopTransactions = onSnapshot(
+      transactionRef,
+      snap => {
+        setTransactions(snap.docs.map(d => ({
+          id: d.id,
+          ...d.data()
+        })));
+      },
+      error => setMessage("বাকির তথ্য: " + error.message)
+    );
+
+    let stopPurchases = () => {};
+    let stopPending = () => {};
+    let stopEmployees = () => {};
+
+    if (owner) {
+      stopPurchases = onSnapshot(
+        collection(db, "purchases"),
+        snap => {
+          setPurchases(snap.docs.map(d => ({
+            id: d.id,
+            ...d.data()
+          })));
+        },
+        error => setMessage("ক্রয়ের তথ্য: " + error.message)
+      );
+
+      stopPending = onSnapshot(
+        query(
+          collection(db, "transactions"),
+          where("type", "==", "collection_request"),
+          where("status", "==", "pending")
+        ),
+        snap => {
+          setPending(snap.docs.map(d => ({
+            id: d.id,
+            ...d.data()
+          })));
+        },
+        error => setMessage("অনুমোদনের তথ্য: " + error.message)
+      );
+
+      stopEmployees = onSnapshot(
+        query(
+          collection(db, "users"),
+          where("role", "==", "employee")
+        ),
+        snap => {
+          setEmployees(snap.docs.map(d => ({
+            id: d.id,
+            ...d.data()
+          })));
+        },
+        error => setMessage("কর্মচারীর তথ্য: " + error.message)
       );
     }
-  }
 
-  // বিক্রি
-  async function sale(e) {
+    return () => {
+      stopSales();
+      stopTransactions();
+      stopPurchases();
+      stopPending();
+      stopEmployees();
+    };
+  }, [user, profile, active, owner]);
+
+  async function login(e) {
     e.preventDefault();
 
+    if (!/^01[3-9]\d{8}$/.test(
+      phone.replace(/\D/g, "").replace(/^880/, "0")
+    )) {
+      setMessage("সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন।");
+      return;
+    }
+
+    if (!/^\d{6}$/.test(pin)) {
+      setMessage("৬ সংখ্যার PIN দিন।");
+      return;
+    }
+
     try {
-      const f = new FormData(e.currentTarget);
-      const amount = +f.get("amount");
-      const customer = f.get("customer");
+      setMessage("লগইন হচ্ছে...");
 
-      if (amount <= 0) return;
+      await signInWithEmailAndPassword(
+        auth,
+        phoneToEmail(phone),
+        pin
+      );
 
+      setPin("");
+      setMessage("");
+    } catch (error) {
+      setMessage("লগইন হয়নি। মোবাইল নম্বর ও PIN পরীক্ষা করুন।");
+    }
+  }
+
+  async function logout() {
+    await signOut(auth);
+    setProfile(null);
+    setPage("home");
+    setPin("");
+    setMessage("");
+  }
+
+  async function createEmployee(e) {
+    e.preventDefault();
+
+    const form = e.currentTarget;
+    const data = new FormData(form);
+
+    const name = String(data.get("name") || "").trim();
+    const employeePhone = String(data.get("phone") || "").trim();
+    const employeePin = String(data.get("pin") || "");
+
+    if (!name) {
+      setMessage("কর্মচারীর নাম দিন।");
+      return;
+    }
+
+    if (!/^01[3-9]\d{8}$/.test(
+      employeePhone.replace(/\D/g, "").replace(/^880/, "0")
+    )) {
+      setMessage("সঠিক মোবাইল নম্বর দিন।");
+      return;
+    }
+
+    if (!/^\d{6}$/.test(employeePin)) {
+      setMessage("PIN অবশ্যই ৬ সংখ্যার হতে হবে।");
+      return;
+    }
+
+    let secondaryAuth;
+
+    try {
+      setMessage("কর্মচারীর অ্যাকাউন্ট তৈরি হচ্ছে...");
+
+      const secondaryName = "employeeCreator";
+
+      const secondaryApp = getApps().find(
+        app => app.name === secondaryName
+      ) || initializeApp(firebaseConfig, secondaryName);
+
+      secondaryAuth = getAuth(secondaryApp);
+
+      const credential = await createUserWithEmailAndPassword(
+        secondaryAuth,
+        phoneToEmail(employeePhone),
+        employeePin
+      );
+
+      await setDoc(
+        doc(db, "users", credential.user.uid),
+        {
+          name,
+          phone: employeePhone,
+          role: "employee",
+          active: true,
+          createdAt: serverTimestamp()
+        }
+      );
+
+      await signOut(secondaryAuth);
+
+      form.reset();
+      setMessage("কর্মচারীর অ্যাকাউন্ট তৈরি হয়েছে।");
+    } catch (error) {
+      if (secondaryAuth) {
+        try {
+          await signOut(secondaryAuth);
+        } catch (_) {}
+      }
+
+      setMessage("অ্যাকাউন্ট তৈরি হয়নি: " + error.message);
+    }
+  }
+
+  async function addSale(e) {
+    e.preventDefault();
+
+    const form = e.currentTarget;
+    const data = new FormData(form);
+
+    const total = Number(data.get("total"));
+    const paid = Number(data.get("paid"));
+
+    if (!Number.isFinite(total) || total <= 0) {
+      setMessage("সঠিক বিক্রির পরিমাণ দিন।");
+      return;
+    }
+
+    if (!Number.isFinite(paid) || paid < 0 || paid > total) {
+      setMessage("জমার পরিমাণ বিক্রির পরিমাণের বেশি হতে পারবে না।");
+      return;
+    }
+
+    const due = total - paid;
+
+    try {
       await addDoc(collection(db, "sales"), {
-        date: f.get("date"),
-        amount,
-        customer,
+        date: data.get("date"),
+        customer: String(data.get("customer") || "").trim(),
+        amount: total,
+        paidAmount: paid,
+        dueAmount: due,
         employeeUid: user.uid,
-        employeeName: profile.name || user.phoneNumber,
+        employeeName: profile.name || profile.phone,
         createdAt: serverTimestamp()
       });
 
-      if (f.get("due") === "yes") {
+      if (due > 0) {
         await addDoc(collection(db, "transactions"), {
           type: "due",
-          date: f.get("date"),
-          amount,
-          customer,
+          date: data.get("date"),
+          customer: String(data.get("customer") || "").trim(),
+          amount: due,
           paidAmount: 0,
           status: "unpaid",
           employeeUid: user.uid,
-          employeeName: profile.name || user.phoneNumber,
+          employeeName: profile.name || profile.phone,
           createdAt: serverTimestamp()
         });
       }
 
-      e.currentTarget.reset();
-      Sm("বিক্রি সংরক্ষিত হয়েছে");
-
+      form.reset();
+      setMessage("বিক্রি সংরক্ষণ হয়েছে।");
     } catch (error) {
-      Sm("বিক্রি Error: " + error.message);
+      setMessage("বিক্রি সংরক্ষণ হয়নি: " + error.message);
     }
   }
 
-  // ক্রয়
-  async function purchase(e) {
+  async function addCollectionRequest(e) {
     e.preventDefault();
 
-    try {
-      const f = new FormData(e.currentTarget);
+    const form = e.currentTarget;
+    const data = new FormData(form);
+    const amount = Number(data.get("amount"));
 
-      await addDoc(collection(db, "purchases"), {
-        date: f.get("date"),
-        supplier: f.get("supplier"),
-        item: f.get("item"),
-        amount: +f.get("amount"),
-        employeeUid: user.uid,
-        employeeName: profile.name || user.phoneNumber,
-        createdAt: serverTimestamp()
-      });
-
-      e.currentTarget.reset();
-      Sm("ক্রয় সংরক্ষিত হয়েছে");
-
-    } catch (error) {
-      Sm("ক্রয় Error: " + error.message);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setMessage("সঠিক টাকার পরিমাণ দিন।");
+      return;
     }
-  }
-
-  // বাকি টাকা জমার অনুরোধ
-  async function collect(e) {
-    e.preventDefault();
 
     try {
-      const f = new FormData(e.currentTarget);
-
       await addDoc(collection(db, "transactions"), {
         type: "collection_request",
-        date: f.get("date"),
-        customer: f.get("customer"),
-        amount: +f.get("amount"),
+        date: data.get("date"),
+        customer: String(data.get("customer") || "").trim(),
+        amount,
         status: "pending",
         employeeUid: user.uid,
-        employeeName: profile.name || user.phoneNumber,
+        employeeName: profile.name || profile.phone,
         createdAt: serverTimestamp()
       });
 
-      e.currentTarget.reset();
-      Sm("Pending জমার অনুরোধ তৈরি হয়েছে");
-
+      form.reset();
+      setMessage("টাকা জমার অনুরোধ মালিকের কাছে পাঠানো হয়েছে।");
     } catch (error) {
-      Sm("জমার Error: " + error.message);
+      setMessage("অনুরোধ পাঠানো যায়নি: " + error.message);
     }
   }
 
-  // লগইন স্ক্রিন
+  async function addPurchase(e) {
+    e.preventDefault();
+
+    const form = e.currentTarget;
+    const data = new FormData(form);
+    const amount = Number(data.get("amount"));
+
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setMessage("সঠিক ক্রয়মূল্য দিন।");
+      return;
+    }
+
+    try {
+      await addDoc(collection(db, "purchases"), {
+        date: data.get("date"),
+        supplier: String(data.get("supplier") || "").trim(),
+        item: String(data.get("item") || "").trim(),
+        amount,
+        employeeUid: user.uid,
+        employeeName: profile.name || profile.phone,
+        createdAt: serverTimestamp()
+      });
+
+      form.reset();
+      setMessage("ক্রয় সংরক্ষণ হয়েছে।");
+    } catch (error) {
+      setMessage("ক্রয় সংরক্ষণ হয়নি: " + error.message);
+    }
+  }
+
+  async function approveCollection(id) {
+    try {
+      await updateDoc(doc(db, "transactions", id), {
+        status: "paid",
+        approvedBy: user.uid,
+        approvedAt: serverTimestamp()
+      });
+
+      setMessage("অনুরোধ Paid করা হয়েছে।");
+    } catch (error) {
+      setMessage("অনুমোদন হয়নি: " + error.message);
+    }
+  }
+
+  if (loading) {
+    return <div className="screen">লোড হচ্ছে...</div>;
+  }
+
   if (!user) {
     return (
-      <div className="center">
-        <section className="panel">
+      <div className="screen">
+        <div className="login-card">
           <h1>সুষ্মিতা ফেব্রিক্স</h1>
-          <p>মোবাইল নম্বর দিয়ে লগইন</p>
+          <p>মোবাইল নম্বর ও PIN দিয়ে লগইন করুন</p>
 
-          {!confirm ? (
-            <form onSubmit={send}>
-              <label>মোবাইল নম্বর</label>
+          <form onSubmit={login}>
+            <label>মোবাইল নম্বর</label>
+            <input
+              type="tel"
+              placeholder="01XXXXXXXXX"
+              value={phone}
+              onChange={e => setPhone(e.target.value)}
+              required
+            />
 
-              <input
-                type="tel"
-                value={phone}
-                onChange={e => Sphone(e.target.value)}
-                placeholder="+8801XXXXXXXXX"
-                required
-              />
+            <label>৬ সংখ্যার PIN</label>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength="6"
+              placeholder="••••••"
+              value={pin}
+              onChange={e => setPin(e.target.value.replace(/\D/g, ""))}
+              required
+            />
 
-              <div id="captcha"></div>
+            <button type="submit">লগইন</button>
+          </form>
 
-              <button type="submit">
-                OTP পাঠান
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={verify}>
-              <label>OTP</label>
-
-              <input
-                type="text"
-                inputMode="numeric"
-                value={otp}
-                onChange={e => Sotp(e.target.value)}
-                placeholder="৬ সংখ্যার OTP দিন"
-                required
-              />
-
-              <button type="submit">
-                লগইন
-              </button>
-
-              <button
-                type="button"
-                className="light"
-                onClick={() => {
-                  Sc(null);
-                  Sotp("");
-                  Sm("আবার মোবাইল নম্বর দিন");
-                }}
-              >
-                অন্য নম্বর ব্যবহার করুন
-              </button>
-            </form>
-          )}
-
-          {msg && <p>{msg}</p>}
-        </section>
+          {message && <p className="message">{message}</p>}
+          <small>SMS OTP প্রয়োজন নেই।</small>
+        </div>
       </div>
     );
   }
 
-  // Profile পাওয়া না গেলে
   if (!profile) {
     return (
-      <div className="center">
-        <section className="panel">
-          <h2>অ্যাকাউন্ট অনুমোদন প্রয়োজন</h2>
-
-          <p>
-            Firestore users/{user.uid} ডকুমেন্টে
-            role ও active=true সেট করতে হবে।
-          </p>
-
-          {msg && <p>{msg}</p>}
-
-          <button onClick={() => signOut(auth)}>
-            লগআউট
-          </button>
-        </section>
+      <div className="screen">
+        <div className="login-card">
+          <h2>অ্যাকাউন্ট অনুমোদিত নয়</h2>
+          <p>মালিকের সঙ্গে যোগাযোগ করুন।</p>
+          <button onClick={logout}>লগআউট</button>
+          {message && <p>{message}</p>}
+        </div>
       </div>
     );
   }
 
-  // অ্যাকাউন্ট নিষ্ক্রিয় হলে
-  if (
-    !active ||
-    !["owner", "employee"].includes(profile.role)
-  ) {
+  if (!active || !["owner", "employee"].includes(profile.role)) {
     return (
-      <div className="center">
-        <section className="panel">
-          <h2>অ্যাক্সেস বন্ধ</h2>
-
-          {msg && <p>{msg}</p>}
-
-          <button onClick={() => signOut(auth)}>
-            লগআউট
-          </button>
-        </section>
+      <div className="screen">
+        <div className="login-card">
+          <h2>আপনার অ্যাকাউন্ট নিষ্ক্রিয়</h2>
+          <button onClick={logout}>লগআউট</button>
+        </div>
       </div>
     );
   }
 
-  const nav = [
+  const totalSales = sales.reduce(
+    (sum, item) => sum + Number(item.amount || 0), 0
+  );
+
+  const totalDue = transactions
+    .filter(item => item.type === "due" && item.status === "unpaid")
+    .reduce((sum, item) => sum + Number(item.amount || 0), 0);
+
+  const navItems = [
     ["home", "ড্যাশবোর্ড"],
-    ["sale", "বিক্রি"],
-    ["purchase", "ক্রয়"],
-    ["collect", "বাকি জমা"],
-    ["pending", "Pending"],
-    ["report", "বিক্রির রিপোর্ট"]
+    ["sale", "বিক্রি এন্ট্রি"],
+    ["collect", "টাকা জমার অনুরোধ"]
   ];
 
+  if (owner) {
+    navItems.push(
+      ["purchase", "ক্রয়"],
+      ["pending", "অনুমোদন"],
+      ["employees", "কর্মচারী"],
+      ["report", "রিপোর্ট"]
+    );
+  }
+
   return (
-    <>
-      <header>
-        <b>সুষ্মিতা ফেব্রিক্স</b>
-
-        <span>
-          {profile.name || user.phoneNumber} ·
-          {owner ? "মালিক" : "কর্মচারী"}
-
-          <button
-            className="light"
-            onClick={() => signOut(auth)}
-          >
-            লগআউট
-          </button>
-        </span>
+    <div className="app">
+      <header className="topbar">
+        <div>
+          <h2>সুষ্মিতা ফেব্রিক্স</h2>
+          <small>
+            {profile.name || profile.phone}
+            {" · "}
+            {owner ? "মালিক" : "কর্মচারী"}
+          </small>
+        </div>
+        <button className="logout" onClick={logout}>লগআউট</button>
       </header>
 
-      <nav>
-        {nav
-          .filter(([k]) => owner || k !== "pending")
-          .map(([k, n]) => (
-            <button
-              key={k}
-              className={page === k ? "sel" : ""}
-              onClick={() => Spage(k)}
-            >
-              {n}
-            </button>
-          ))}
+      <nav className="navigation">
+        {navItems.map(([key, label]) => (
+          <button
+            key={key}
+            className={page === key ? "selected" : ""}
+            onClick={() => {
+              setPage(key);
+              setMessage("");
+            }}
+          >
+            {label}
+          </button>
+        ))}
       </nav>
 
-      <main>
-        {msg && (
-          <p className="msg" onClick={() => Sm("")}>
-            {msg} ×
-          </p>
+      <main className="content">
+        {message && (
+          <div className="message" onClick={() => setMessage("")}>
+            {message}　×
+          </div>
         )}
 
         {page === "home" && (
@@ -456,28 +564,37 @@ function App() {
             <h2>ড্যাশবোর্ড</h2>
 
             <div className="cards">
-              <article>
-                মোট বিক্রির এন্ট্রি
+              <div className="stat">
+                <span>মোট বিক্রি</span>
+                <strong>{money(totalSales)}</strong>
+              </div>
+
+              <div className="stat">
+                <span>বিক্রির সংখ্যা</span>
                 <strong>{sales.length}</strong>
-              </article>
+              </div>
 
-              <article>
-                মোট বিক্রি
-                <strong>
-                  {taka(
-                    sales.reduce(
-                      (a, x) => a + (+x.amount || 0),
-                      0
-                    )
-                  )}
-                </strong>
-              </article>
+              <div className="stat">
+                <span>বাকি এন্ট্রি</span>
+                <strong>{money(totalDue)}</strong>
+              </div>
 
-              <article>
-                Pending অনুরোধ
-                <strong>{pending.length}</strong>
-              </article>
+              {owner && (
+                <div className="stat">
+                  <span>অনুমোদনের অপেক্ষায়</span>
+                  <strong>{pending.length}</strong>
+                </div>
+              )}
             </div>
+
+            <h3>সাম্প্রতিক বিক্রি</h3>
+            {sales.slice(0, 10).map(item => (
+              <div className="item" key={item.id}>
+                <b>{item.customer || "নাম নেই"}</b>
+                <span>{item.date}</span>
+                <strong>{money(item.amount)}</strong>
+              </div>
+            ))}
           </>
         )}
 
@@ -485,7 +602,57 @@ function App() {
           <>
             <h2>বিক্রি এন্ট্রি</h2>
 
-            <form onSubmit={sale}>
+            <form className="form" onSubmit={addSale}>
+              <label>তারিখ</label>
+              <input
+                type="date"
+                name="date"
+                defaultValue={today()}
+                required
+              />
+
+              <label>ক্রেতার নাম</label>
+              <input name="customer" required />
+
+              <label>মোট বিক্রির টাকা</label>
+              <input
+                name="total"
+                type="number"
+                min="1"
+                step="0.01"
+                required
+              />
+
+              <label>এখন জমা দিয়েছে</label>
+              <input
+                name="paid"
+                type="number"
+                min="0"
+                step="0.01"
+                defaultValue="0"
+                required
+              />
+
+              <button type="submit">বিক্রি সংরক্ষণ</button>
+            </form>
+
+            <h3>বিক্রির তালিকা</h3>
+            {sales.map(item => (
+              <div className="item" key={item.id}>
+                <b>{item.customer}</b>
+                <span>{item.date}</span>
+                <strong>{money(item.amount)}</strong>
+                <small>বাকি: {money(item.dueAmount)}</small>
+              </div>
+            ))}
+          </>
+        )}
+
+        {page === "collect" && (
+          <>
+            <h2>টাকা জমার অনুরোধ</h2>
+
+            <form className="form" onSubmit={addCollectionRequest}>
               <label>তারিখ</label>
               <input
                 name="date"
@@ -495,73 +662,6 @@ function App() {
               />
 
               <label>ক্রেতার নাম</label>
-              <input name="customer" />
-
-              <label>টাকার পরিমাণ</label>
-              <input
-                name="amount"
-                type="number"
-                min="1"
-                required
-              />
-
-              <label>বাকি হয়েছে?</label>
-              <select name="due">
-                <option value="no">না</option>
-                <option value="yes">হ্যাঁ</option>
-              </select>
-
-              <button>বিক্রি সংরক্ষণ</button>
-            </form>
-          </>
-        )}
-
-        {page === "purchase" && (
-          <>
-            <h2>ক্রয় এন্ট্রি</h2>
-
-            <form onSubmit={purchase}>
-              <label>তারিখ</label>
-              <input
-                name="date"
-                type="date"
-                defaultValue={today()}
-                required
-              />
-
-              <label>সরবরাহকারী</label>
-              <input name="supplier" />
-
-              <label>পণ্য</label>
-              <input name="item" required />
-
-              <label>টাকা</label>
-              <input
-                name="amount"
-                type="number"
-                min="1"
-                required
-              />
-
-              <button>ক্রয় সংরক্ষণ</button>
-            </form>
-          </>
-        )}
-
-        {page === "collect" && (
-          <>
-            <h2>বাকি টাকা জমার অনুরোধ</h2>
-
-            <form onSubmit={collect}>
-              <label>তারিখ</label>
-              <input
-                name="date"
-                type="date"
-                defaultValue={today()}
-                required
-              />
-
-              <label>ক্রেতা</label>
               <input name="customer" required />
 
               <label>জমার পরিমাণ</label>
@@ -569,127 +669,383 @@ function App() {
                 name="amount"
                 type="number"
                 min="1"
+                step="0.01"
                 required
               />
 
-              <button>
-                Pending হিসেবে জমা দিন
-              </button>
+              <button type="submit">মালিকের কাছে পাঠান</button>
             </form>
 
-            <p>
-              কর্মচারী Pending করতে পারবেন,
-              Paid করতে পারবেন না।
-            </p>
+            <h3>আমার জমার অনুরোধ</h3>
+            {transactions
+              .filter(item => item.type === "collection_request")
+              .map(item => (
+                <div className="item" key={item.id}>
+                  <b>{item.customer}</b>
+                  <span>{item.date}</span>
+                  <strong>{money(item.amount)}</strong>
+                  <small>
+                    অবস্থা: {item.status === "paid" ? "Paid" : "Pending"}
+                  </small>
+                </div>
+              ))}
+          </>
+        )}
+
+        {page === "purchase" && owner && (
+          <>
+            <h2>ক্রয় এন্ট্রি</h2>
+
+            <form className="form" onSubmit={addPurchase}>
+              <label>তারিখ</label>
+              <input
+                name="date"
+                type="date"
+                defaultValue={today()}
+                required
+              />
+
+              <label>সরবরাহকারীর নাম</label>
+              <input name="supplier" required />
+
+              <label>পণ্যের নাম</label>
+              <input name="item" required />
+
+              <label>ক্রয়মূল্য</label>
+              <input
+                name="amount"
+                type="number"
+                min="1"
+                step="0.01"
+                required
+              />
+
+              <button type="submit">ক্রয় সংরক্ষণ</button>
+            </form>
+
+            <h3>ক্রয়ের তালিকা</h3>
+            {purchases.map(item => (
+              <div className="item" key={item.id}>
+                <b>{item.item}</b>
+                <span>{item.supplier}</span>
+                <strong>{money(item.amount)}</strong>
+                <small>{item.date}</small>
+              </div>
+            ))}
           </>
         )}
 
         {page === "pending" && owner && (
           <>
-            <h2>Pending অনুমোদন</h2>
+            <h2>টাকা জমার অনুমোদন</h2>
 
-            {pending.length === 0 ? (
-              "কোনো Pending নেই"
-            ) : (
-              <table>
-                <thead>
-                  <tr>
-                    <th>ক্রেতা</th>
-                    <th>টাকা</th>
-                    <th>দিয়েছেন</th>
-                    <th>অনুমোদন</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {pending.map(x => (
-                    <tr key={x.id}>
-                      <td>{x.customer}</td>
-                      <td>{taka(x.amount)}</td>
-                      <td>{x.employeeName}</td>
-                      <td>
-                        <button
-                          onClick={() =>
-                            updateDoc(
-                              doc(
-                                db,
-                                "transactions",
-                                x.id
-                              ),
-                              {
-                                status: "paid",
-                                approvedBy: user.uid,
-                                approvedAt: serverTimestamp()
-                              }
-                            )
-                              .then(() =>
-                                Sm("Paid অনুমোদিত")
-                              )
-                              .catch(error =>
-                                Sm(
-                                  "অনুমোদন Error: " +
-                                  error.message
-                                )
-                              )
-                          }
-                        >
-                          Paid করুন
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+            {pending.length === 0 && (
+              <p>কোনো Pending অনুরোধ নেই।</p>
             )}
+
+            {pending.map(item => (
+              <div className="item request" key={item.id}>
+                <b>ক্রেতা: {item.customer}</b>
+                <span>কর্মচারী: {item.employeeName}</span>
+                <strong>{money(item.amount)}</strong>
+                <span>{item.date}</span>
+                <button onClick={() => approveCollection(item.id)}>
+                  Paid অনুমোদন করুন
+                </button>
+              </div>
+            ))}
           </>
         )}
 
-        {page === "report" && (
+        {page === "employees" && owner && (
           <>
-            <h2>কর্মচারী বিক্রির রিপোর্ট</h2>
+            <h2>কর্মচারী অ্যাকাউন্ট তৈরি</h2>
 
-            <table>
-              <thead>
-                <tr>
-                  <th>কর্মচারী</th>
-                  <th>বিক্রির সংখ্যা</th>
-                  <th>মোট টাকা</th>
-                </tr>
-              </thead>
+            <form className="form" onSubmit={createEmployee}>
+              <label>কর্মচারীর নাম</label>
+              <input name="name" required />
 
-              <tbody>
-                {Object.values(
-                  sales.reduce((a, x) => {
-                    const k =
-                      x.employeeName || "অজানা";
+              <label>মোবাইল নম্বর</label>
+              <input
+                name="phone"
+                type="tel"
+                placeholder="01XXXXXXXXX"
+                required
+              />
 
-                    a[k] ??= {
-                      name: k,
-                      count: 0,
-                      total: 0
-                    };
+              <label>৬ সংখ্যার PIN</label>
+              <input
+                name="pin"
+                type="password"
+                inputMode="numeric"
+                maxLength="6"
+                required
+              />
 
-                    a[k].count++;
-                    a[k].total += +x.amount || 0;
+              <button type="submit">অ্যাকাউন্ট তৈরি করুন</button>
+            </form>
 
-                    return a;
-                  }, {})
-                ).map(x => (
-                  <tr key={x.name}>
-                    <td>{x.name}</td>
-                    <td>{x.count}</td>
-                    <td>{taka(x.total)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <h3>কর্মচারীর তালিকা</h3>
+            {employees.map(item => (
+              <div className="item" key={item.id}>
+                <b>{item.name}</b>
+                <span>{item.phone}</span>
+                <strong>
+                  {item.active ? "সক্রিয়" : "নিষ্ক্রিয়"}
+                </strong>
+              </div>
+            ))}
+          </>
+        )}
+
+        {page === "report" && owner && (
+          <>
+            <h2>কর্মচারী অনুযায়ী বিক্রির রিপোর্ট</h2>
+
+            {Object.values(
+              sales.reduce((result, item) => {
+                const name = item.employeeName || "অজানা";
+
+                if (!result[name]) {
+                  result[name] = {
+                    name,
+                    count: 0,
+                    amount: 0
+                  };
+                }
+
+                result[name].count += 1;
+                result[name].amount += Number(item.amount || 0);
+
+                return result;
+              }, {})
+            ).map(item => (
+              <div className="item" key={item.name}>
+                <b>{item.name}</b>
+                <span>{item.count}টি বিক্রি</span>
+                <strong>{money(item.amount)}</strong>
+              </div>
+            ))}
           </>
         )}
       </main>
-    </>
+
+      <footer>
+        সুষ্মিতা ফেব্রিক্স · হিসাব ব্যবস্থাপনা
+      </footer>
+    </div>
   );
 }
 
-createRoot(
-  document.getElementById("root")
-).render(<App />);
+const style = document.createElement("style");
+
+style.textContent = `
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: #f4f5f7;
+  color: #222;
+  font-family: Arial, sans-serif;
+}
+
+button, input {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+}
+
+.login-card {
+  background: white;
+  width: 100%;
+  max-width: 420px;
+  padding: 25px;
+  border-radius: 14px;
+  box-shadow: 0 3px 18px #0001;
+}
+
+.login-card h1 {
+  color: #183b59;
+  text-align: center;
+}
+
+.login-card form,
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+label {
+  font-weight: 600;
+  margin-top: 8px;
+}
+
+input {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #ccc;
+  border-radius: 8px;
+  background: white;
+}
+
+button {
+  padding: 12px 15px;
+  border: 0;
+  border-radius: 8px;
+  background: #183b59;
+  color: white;
+  font-weight: 600;
+}
+
+.login-card button,
+.form button {
+  margin-top: 12px;
+}
+
+.app {
+  min-height: 100vh;
+}
+
+.topbar {
+  background: #183b59;
+  color: white;
+  padding: 15px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.topbar h2 {
+  margin: 0 0 5px;
+}
+
+.logout {
+  background: white;
+  color: #183b59;
+}
+
+.navigation {
+  display: flex;
+  gap: 7px;
+  padding: 10px;
+  overflow-x: auto;
+  background: white;
+  border-bottom: 1px solid #ddd;
+}
+
+.navigation button {
+  white-space: nowrap;
+  background: #e9edf1;
+  color: #183b59;
+}
+
+.navigation button.selected {
+  background: #183b59;
+  color: white;
+}
+
+.content {
+  max-width: 850px;
+  padding: 18px;
+  margin: auto;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 12px;
+}
+
+.stat {
+  background: white;
+  border-radius: 12px;
+  padding: 17px;
+  box-shadow: 0 2px 8px #0001;
+}
+
+.stat span,
+.stat strong {
+  display: block;
+}
+
+.stat strong {
+  margin-top: 12px;
+  font-size: 21px;
+  color: #183b59;
+}
+
+.item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: white;
+  padding: 14px;
+  border-radius: 10px;
+  margin: 10px 0;
+  box-shadow: 0 1px 5px #0001;
+}
+
+.item strong {
+  color: #183b59;
+}
+
+.request button {
+  margin-top: 8px;
+}
+
+.form {
+  background: white;
+  padding: 17px;
+  border-radius: 12px;
+  box-shadow: 0 2px 8px #0001;
+}
+
+.message {
+  padding: 12px;
+  background: #fff3cd;
+  border-radius: 8px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+
+footer {
+  text-align: center;
+  padding: 25px 10px;
+  color: #777;
+  font-size: 13px;
+}
+
+@media (max-width: 480px) {
+  .topbar h2 {
+    font-size: 18px;
+  }
+
+  .content {
+    padding: 12px;
+  }
+}
+`;
+
+document.head.appendChild(style);
+
+const rootElement = document.getElementById("root");
+
+if (rootElement) {
+  createRoot(rootElement).render(<App />);
+} else {
+  document.body.innerHTML = "অ্যাপ চালু হয়নি: index.html-এ root element পাওয়া যায়নি।";
+}
