@@ -221,7 +221,7 @@ function App() {
       setPin("");
       setMessage("");
     } catch (error) {
-      setMessage("লগইন হয়নি। মোবাইল নম্বর ও PIN পরীক্ষা করুন।");
+      setMessage("Error: " + error.code + " - " + error.message);      
     }
   }
 
