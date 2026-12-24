@@ -36,10 +36,6 @@ const phoneToEmail = value => {
   if (p.startsWith("00880")) p = p.slice(2);
   if (p.startsWith("0")) p = "88" + p;
 
-  if (p === "8801882915334") {
-    return "8801@sushmita.local";
-  }
-
   if (p.startsWith("880")) {
     return p + "@sushmita.local";
   }
