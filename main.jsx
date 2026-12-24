@@ -91,7 +91,7 @@ function App() {
         if (snap.exists()) {
           setProfile(snap.data());
         } else {
-          setMessage("এই অ্যাকাউন্টের অনুমতি পাওয়া যায়নি।");
+          setMessage("অনুমতি পাওয়া যায়নি। UID: " + currentUser.uid);
         }
       } catch (error) {
         setMessage("প্রোফাইল লোড হয়নি: " + error.message);
