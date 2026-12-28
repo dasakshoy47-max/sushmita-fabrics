@@ -9,7 +9,7 @@ import {
 } from "firebase/auth";
 import { initializeApp, deleteApp } from "firebase/app";
 import {
-  collection, doc, getDoc, addDoc, setDoc,
+  collection, doc, getDoc, getDocFromServer, addDoc, setDoc,
   onSnapshot, query, where, updateDoc,
   serverTimestamp
 } from "firebase/firestore";
