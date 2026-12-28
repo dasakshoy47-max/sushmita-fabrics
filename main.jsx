@@ -72,10 +72,19 @@ function App() {
         return;
       }
       try {
-        const snap = await getDoc(doc(db, "users", u.uid));
-        if (snap.exists()) setProfile(snap.data());
-        else setError("এই অ্যাকাউন্টের ইউজার প্রোফাইল পাওয়া যায়নি। UID: " + u.uid);
-      } catch (e) {
+      const userDoc = doc(db, "users", u.uid);
+const snap = await getDocFromServer(userDoc);
+
+if (snap.exists()) {
+  setProfile(snap.data());
+  setError("");
+} else {
+  setError(
+    "সার্ভারে প্রোফাইল পাওয়া যায়নি। " +
+    "Project: " + db.app.options.projectId +
+    " | Document: users/" + u.uid
+  );
+}  )catch (e) {
         setError("প্রোফাইল লোড হয়নি: " + e.message);
       }
       setLoading(false);
