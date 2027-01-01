@@ -133,14 +133,17 @@ function App() {
               uid: u.uid
             });
             setError("");
-          } else {
-            setError(
-              "সার্ভারে প্রোফাইল পাওয়া যায়নি।\n" +
-              "Project: " + db.app.options.projectId +
-              "\nDatabase: (default)" +
-              "\nDocument: users/" + u.uid
-            );
-          }
+          } else} else {
+  setError(
+    "ডায়াগনস্টিক রিপোর্ট:\n" +
+    "Auth UID: " + u.uid +
+    "\nAuth App ID: " + auth.app.options.appId +
+    "\nFirestore App ID: " + db.app.options.appId +
+    "\nProject: " + db.app.options.projectId +
+    "\nDocument: " + snap.ref.path +
+    "\nExists: " + snap.exists()
+  );
+}
         } catch (e) {
           if (!cancelled) {
             setError(
