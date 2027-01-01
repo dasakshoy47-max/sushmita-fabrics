@@ -36,7 +36,7 @@ function phoneToEmail(value) {
   }
 
   if (n.startsWith("880")) {
-    // Bangladesh country code already exists
+    // Already has country code
   } else if (n.startsWith("0")) {
     n = "88" + n;
   } else if (n.startsWith("1")) {
@@ -101,48 +101,76 @@ function App() {
   const active = profile?.active === true;
 
 
-  // LOGIN USER PROFILE LOAD
+  // AUTHENTICATION AND PROFILE
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (u) => {
-      setUser(u);
-      setProfile(null);
-      setError("");
+    let cancelled = false;
 
-      if (!u) {
-        setLoading(false);
-        return;
-      }
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      async (u) => {
+        if (cancelled) return;
 
-      try {
-        const userDoc = doc(db, "users", u.uid);
-        const snap = await getDocFromServer(userDoc);
+        setUser(u);
+        setProfile(null);
+        setError("");
 
-        if (snap.exists()) {
-          setProfile(snap.data());
-          setError("");
-        } else {
-          setError(
-            "সার্ভারে প্রোফাইল পাওয়া যায়নি। " +
-            "Project: " + db.app.options.projectId +
-            " | Document: users/" + u.uid
-          );
+        if (!u) {
+          setLoading(false);
+          return;
         }
 
-      } catch (e) {
-        setError(
-          "প্রোফাইল লোড হয়নি: " +
-          e.code + " — " + e.message
-        );
+        setLoading(true);
+
+        try {
+          const userDoc = doc(db, "users", u.uid);
+          const snap = await getDocFromServer(userDoc);
+
+          if (cancelled) return;
+
+          if (snap.exists()) {
+            setProfile({
+              ...snap.data(),
+              uid: u.uid
+            });
+            setError("");
+          } else {
+            setError(
+              "সার্ভারে প্রোফাইল পাওয়া যায়নি।\n" +
+              "Project: " + db.app.options.projectId +
+              "\nDatabase: (default)" +
+              "\nDocument: users/" + u.uid
+            );
+          }
+        } catch (e) {
+          if (!cancelled) {
+            setError(
+              "প্রোফাইল পড়তে সমস্যা হয়েছে।\n" +
+              "Error: " + e.code +
+              "\nDetails: " + e.message
+            );
+          }
+        }
+
+        if (!cancelled) {
+          setLoading(false);
+        }
+      },
+      (e) => {
+        if (!cancelled) {
+          setError("Authentication error: " + e.message);
+          setLoading(false);
+        }
       }
+    );
 
-      setLoading(false);
-    });
-
-    return () => unsubscribe();
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
 
-  // LOAD APP DATA
+  // LOAD BUSINESS DATA
   useEffect(() => {
     if (!user || !profile || !active) return;
 
@@ -164,17 +192,27 @@ function App() {
 
     const stopSales = onSnapshot(
       salesQuery,
-      s => setSales(
-        s.docs.map(d => ({ id: d.id, ...d.data() }))
-      ),
+      s => {
+        setSales(
+          s.docs.map(d => ({
+            id: d.id,
+            ...d.data()
+          }))
+        );
+      },
       e => setError("বিক্রির তথ্য: " + e.message)
     );
 
     const stopTransactions = onSnapshot(
       transQuery,
-      s => setTransactions(
-        s.docs.map(d => ({ id: d.id, ...d.data() }))
-      ),
+      s => {
+        setTransactions(
+          s.docs.map(d => ({
+            id: d.id,
+            ...d.data()
+          }))
+        );
+      },
       e => setError("বাকি/কালেকশন: " + e.message)
     );
 
@@ -184,19 +222,29 @@ function App() {
     if (owner) {
       stopPurchases = onSnapshot(
         collection(db, "purchases"),
-        s => setPurchases(
-          s.docs.map(d => ({ id: d.id, ...d.data() }))
-        ),
+        s => {
+          setPurchases(
+            s.docs.map(d => ({
+              id: d.id,
+              ...d.data()
+            }))
+          );
+        },
         e => setError("ক্রয়ের তথ্য: " + e.message)
       );
 
       stopEmployees = onSnapshot(
         collection(db, "users"),
-        s => setEmployees(
-          s.docs
-            .map(d => ({ id: d.id, ...d.data() }))
-            .filter(x => x.role === "employee")
-        ),
+        s => {
+          setEmployees(
+            s.docs
+              .map(d => ({
+                id: d.id,
+                ...d.data()
+              }))
+              .filter(x => x.role === "employee")
+          );
+        },
         e => setError("কর্মচারীর তথ্য: " + e.message)
       );
     }
@@ -214,7 +262,6 @@ function App() {
   // LOGIN
   async function login(e) {
     e.preventDefault();
-
     setError("");
 
     if (!/^\d{6}$/.test(pin)) {
@@ -230,7 +277,6 @@ function App() {
         phoneToEmail(phone),
         pin
       );
-
     } catch (e) {
       setError(
         "লগইন হয়নি: " +
@@ -244,13 +290,17 @@ function App() {
 
   // LOGOUT
   async function logout() {
-    await signOut(auth);
-
-    setProfile(null);
-    setTab("home");
-    setPhone("");
-    setPin("");
-    setError("");
+    try {
+      await signOut(auth);
+      setProfile(null);
+      setTab("home");
+      setPhone("");
+      setPin("");
+      setError("");
+      setMessage("");
+    } catch (e) {
+      setError("লগআউট সমস্যা: " + e.message);
+    }
   }
 
 
@@ -259,7 +309,7 @@ function App() {
     e.preventDefault();
 
     if (
-      !sale.product ||
+      !sale.product.trim() ||
       Number(sale.qty) <= 0 ||
       Number(sale.price) <= 0
     ) {
@@ -298,11 +348,20 @@ function App() {
   }
 
 
-  // ADD PURCHASE - OWNER ONLY
+  // ADD PURCHASE
   async function addPurchase(e) {
     e.preventDefault();
 
     if (!owner) return;
+
+    if (
+      !purchase.product.trim() ||
+      Number(purchase.qty) <= 0 ||
+      Number(purchase.price) <= 0
+    ) {
+      setMessage("ক্রয়ের তথ্য সঠিকভাবে দিন।");
+      return;
+    }
 
     setBusy(true);
 
@@ -321,7 +380,7 @@ function App() {
         price: ""
       });
 
-      setMessage("ক্রয়ের হিসাব সংরক্ষণ হয়েছে।");
+      setMessage("ক্রয়ের হিসাব সংরক্ষণ হয়েছে.");
 
     } catch (e) {
       setMessage("ক্রয়ের হিসাব সংরক্ষণ হয়নি: " + e.message);
@@ -334,6 +393,11 @@ function App() {
   // ADD CUSTOMER DUE
   async function addDue(e) {
     e.preventDefault();
+
+    if (!due.customer.trim() || Number(due.amount) <= 0) {
+      setMessage("কাস্টমারের নাম ও টাকার পরিমাণ দিন।");
+      return;
+    }
 
     setBusy(true);
 
@@ -371,6 +435,14 @@ function App() {
   async function addCollection(e) {
     e.preventDefault();
 
+    if (
+      !collection.customer.trim() ||
+      Number(collection.amount) <= 0
+    ) {
+      setMessage("কাস্টমারের নাম ও টাকার পরিমাণ দিন।");
+      return;
+    }
+
     setBusy(true);
 
     try {
@@ -403,7 +475,7 @@ function App() {
   }
 
 
-  // OWNER APPROVAL
+  // OWNER APPROVES COLLECTION
   async function approveCollection(id) {
     if (!owner) return;
 
@@ -425,25 +497,25 @@ function App() {
   }
 
 
-  // CREATE EMPLOYEE
+  // CREATE EMPLOYEE ACCOUNT
   async function createEmployee(e) {
     e.preventDefault();
 
     if (!owner) return;
+
+    if (!newEmployee.name.trim() || !newEmployee.phone.trim()) {
+      setMessage("নাম ও মোবাইল নম্বর দিন।");
+      return;
+    }
 
     if (!/^\d{6}$/.test(newEmployee.pin)) {
       setMessage("কর্মচারীর PIN ৬ সংখ্যার হতে হবে।");
       return;
     }
 
-    if (!newEmployee.name || !newEmployee.phone) {
-      setMessage("নাম ও মোবাইল নম্বর দিন।");
-      return;
-    }
-
     setBusy(true);
 
-    let secondaryApp;
+    let secondaryApp = null;
 
     try {
       secondaryApp = initializeApp(
@@ -486,7 +558,9 @@ function App() {
       if (secondaryApp) {
         try {
           await deleteApp(secondaryApp);
-        } catch {}
+        } catch (cleanupError) {
+          console.error(cleanupError);
+        }
       }
 
       setMessage(
@@ -516,17 +590,16 @@ function App() {
   );
 
 
-  // LOADING
   if (loading) {
     return (
       <div className="center">
-        লোড হচ্ছে...
+        <h3>লোড হচ্ছে...</h3>
       </div>
     );
   }
 
 
-  // LOGIN PAGE
+  // LOGIN SCREEN
   if (!user) {
     return (
       <div className="login">
@@ -590,7 +663,7 @@ function App() {
   }
 
 
-  // ACCOUNT NOT ACTIVE
+  // INVALID ACCOUNT
   if (
     !active ||
     !["owner", "employee"].includes(profile.role)
@@ -599,7 +672,9 @@ function App() {
       <div className="center">
         <h3>অ্যাকাউন্ট অনুমোদিত নয়</h3>
 
-        <p>মালিকের সঙ্গে যোগাযোগ করুন।</p>
+        <p>
+          মালিকের সঙ্গে যোগাযোগ করুন।
+        </p>
 
         <button onClick={logout}>
           লগআউট
@@ -644,7 +719,7 @@ function App() {
         .nav {
           display: flex;
           gap: 7px;
-          overflow: auto;
+          overflow-x: auto;
           margin: 14px 0;
         }
 
@@ -731,6 +806,7 @@ function App() {
         .error {
           color: #bd2020;
           overflow-wrap: anywhere;
+          white-space: pre-wrap;
         }
 
         .success {
@@ -869,7 +945,6 @@ function App() {
 
           </div>
 
-
           <div className="panel">
             <h3>সাম্প্রতিক বিক্রি</h3>
 
@@ -906,10 +981,7 @@ function App() {
               <input
                 value={sale.product}
                 onChange={e =>
-                  setSale({
-                    ...sale,
-                    product: e.target.value
-                  })
+                  setSale({...sale, product: e.target.value})
                 }
                 required
               />
@@ -921,10 +993,7 @@ function App() {
                 min="1"
                 value={sale.qty}
                 onChange={e =>
-                  setSale({
-                    ...sale,
-                    qty: e.target.value
-                  })
+                  setSale({...sale, qty: e.target.value})
                 }
                 required
               />
@@ -936,10 +1005,7 @@ function App() {
                 min="1"
                 value={sale.price}
                 onChange={e =>
-                  setSale({
-                    ...sale,
-                    price: e.target.value
-                  })
+                  setSale({...sale, price: e.target.value})
                 }
                 required
               />
@@ -949,10 +1015,7 @@ function App() {
               <input
                 value={sale.customer}
                 onChange={e =>
-                  setSale({
-                    ...sale,
-                    customer: e.target.value
-                  })
+                  setSale({...sale, customer: e.target.value})
                 }
               />
 
@@ -961,7 +1024,6 @@ function App() {
               </button>
             </form>
           </div>
-
 
           <div className="panel">
             <h3>বিক্রির তালিকা</h3>
@@ -993,10 +1055,7 @@ function App() {
               <input
                 value={due.customer}
                 onChange={e =>
-                  setDue({
-                    ...due,
-                    customer: e.target.value
-                  })
+                  setDue({...due, customer: e.target.value})
                 }
                 required
               />
@@ -1006,10 +1065,7 @@ function App() {
               <input
                 value={due.phone}
                 onChange={e =>
-                  setDue({
-                    ...due,
-                    phone: e.target.value
-                  })
+                  setDue({...due, phone: e.target.value})
                 }
               />
 
@@ -1020,10 +1076,7 @@ function App() {
                 min="1"
                 value={due.amount}
                 onChange={e =>
-                  setDue({
-                    ...due,
-                    amount: e.target.value
-                  })
+                  setDue({...due, amount: e.target.value})
                 }
                 required
               />
@@ -1033,10 +1086,7 @@ function App() {
               <input
                 value={due.note}
                 onChange={e =>
-                  setDue({
-                    ...due,
-                    note: e.target.value
-                  })
+                  setDue({...due, note: e.target.value})
                 }
               />
 
@@ -1046,21 +1096,18 @@ function App() {
             </form>
           </div>
 
-
           <div className="panel">
             <h3>বাকির তালিকা</h3>
 
-            {transactions
-              .filter(x => x.type === "due")
-              .map(x => (
-                <div className="item" key={x.id}>
-                  {x.customer} — ৳{x.amount}
+            {transactions.filter(x => x.type === "due").map(x => (
+              <div className="item" key={x.id}>
+                {x.customer} — ৳{x.amount}
 
-                  <div className="muted">
-                    {x.phone} · {x.note || ""}
-                  </div>
+                <div className="muted">
+                  {x.phone} · {x.note || ""}
                 </div>
-              ))}
+              </div>
+            ))}
           </div>
         </>
       )}
@@ -1082,10 +1129,7 @@ function App() {
               <input
                 value={collection.customer}
                 onChange={e =>
-                  setCollection({
-                    ...collection,
-                    customer: e.target.value
-                  })
+                  setCollection({...collection, customer: e.target.value})
                 }
                 required
               />
@@ -1097,10 +1141,7 @@ function App() {
                 min="1"
                 value={collection.amount}
                 onChange={e =>
-                  setCollection({
-                    ...collection,
-                    amount: e.target.value
-                  })
+                  setCollection({...collection, amount: e.target.value})
                 }
                 required
               />
@@ -1110,10 +1151,7 @@ function App() {
               <input
                 value={collection.note}
                 onChange={e =>
-                  setCollection({
-                    ...collection,
-                    note: e.target.value
-                  })
+                  setCollection({...collection, note: e.target.value})
                 }
               />
 
@@ -1122,7 +1160,6 @@ function App() {
               </button>
             </form>
           </div>
-
 
           <div className="panel">
             <h3>জমার অনুরোধের অবস্থা</h3>
@@ -1158,10 +1195,7 @@ function App() {
               <input
                 value={purchase.product}
                 onChange={e =>
-                  setPurchase({
-                    ...purchase,
-                    product: e.target.value
-                  })
+                  setPurchase({...purchase, product: e.target.value})
                 }
                 required
               />
@@ -1173,10 +1207,7 @@ function App() {
                 min="1"
                 value={purchase.qty}
                 onChange={e =>
-                  setPurchase({
-                    ...purchase,
-                    qty: e.target.value
-                  })
+                  setPurchase({...purchase, qty: e.target.value})
                 }
                 required
               />
@@ -1188,10 +1219,7 @@ function App() {
                 min="1"
                 value={purchase.price}
                 onChange={e =>
-                  setPurchase({
-                    ...purchase,
-                    price: e.target.value
-                  })
+                  setPurchase({...purchase, price: e.target.value})
                 }
                 required
               />
@@ -1201,7 +1229,6 @@ function App() {
               </button>
             </form>
           </div>
-
 
           <div className="panel">
             <h3>ক্রয়ের তালিকা</h3>
@@ -1260,10 +1287,7 @@ function App() {
               <input
                 value={newEmployee.name}
                 onChange={e =>
-                  setNewEmployee({
-                    ...newEmployee,
-                    name: e.target.value
-                  })
+                  setNewEmployee({...newEmployee, name: e.target.value})
                 }
                 required
               />
@@ -1273,10 +1297,7 @@ function App() {
               <input
                 value={newEmployee.phone}
                 onChange={e =>
-                  setNewEmployee({
-                    ...newEmployee,
-                    phone: e.target.value
-                  })
+                  setNewEmployee({...newEmployee, phone: e.target.value})
                 }
                 required
               />
@@ -1289,10 +1310,7 @@ function App() {
                 maxLength="6"
                 value={newEmployee.pin}
                 onChange={e =>
-                  setNewEmployee({
-                    ...newEmployee,
-                    pin: e.target.value
-                  })
+                  setNewEmployee({...newEmployee, pin: e.target.value})
                 }
                 required
               />
@@ -1302,7 +1320,6 @@ function App() {
               </button>
             </form>
           </div>
-
 
           <div className="panel">
             <h3>কর্মচারীর তালিকা</h3>
@@ -1324,4 +1341,3 @@ function App() {
 createRoot(
   document.getElementById("root")
 ).render(<App />);
-
