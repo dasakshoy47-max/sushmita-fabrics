@@ -133,7 +133,7 @@ function App() {
               uid: u.uid
             });
             setError("");
-          } else} else {
+          } else {
   setError(
     "ডায়াগনস্টিক রিপোর্ট:\n" +
     "Auth UID: " + u.uid +
